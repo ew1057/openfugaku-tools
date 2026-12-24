@@ -88,6 +88,7 @@ pub(crate) fn build(
         power_spi_bank_inputs,
         power_spi_eye_commit,
         stabilizer_link,
+        motor_drivers,
         xp4_lens_link,
         checksum_power_spi,
         checksum_power_inputs,
@@ -754,6 +755,11 @@ pub(crate) fn build(
         devices
             .get_or_insert_with(devices::Devices::empty)
             .stabilizer_link(config)?;
+    }
+    for config in motor_drivers {
+        devices
+            .get_or_insert_with(devices::Devices::empty)
+            .motor_driver(config)?;
     }
     let aperture_ring = xp4_lens_link
         .map(|config| {
