@@ -7985,6 +7985,7 @@ class SerialRoute(TypedDict, total=False):
 
 class SerialSupplyHold(TypedDict, total=False):
     controller: Required[str]
+    loader_offset: NotRequired[int | None]
     off_value: Required[int]
     register: Required[int]
     retained_registers: NotRequired[list[int]]
