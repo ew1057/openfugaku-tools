@@ -690,7 +690,9 @@ extern "C" void fujimod_dynarmic_exclusive(std::uint64_t ctx, std::uint64_t word
 constexpr uint32_t exit_before_instruction = 0x01000000;
 constexpr uint32_t exit_recheck_irq = 0x01000001;
 constexpr uint32_t max_thumb_block_instructions = 24;
-constexpr uint32_t max_arm_block_instructions = 512;
+// A block's slow paths follow it. An AArch64 host branches to them with a 32 KiB
+// range, which a run of 512 memory accesses exceeds.
+constexpr uint32_t max_arm_block_instructions = 256;
 std::optional<Dynarmic::IR::A32CountedShift> UserCallbacksImpl::MatchCountedShift(VAddr pc, uint32_t first) {
     using Dynarmic::IR::A32CountedShift;
     constexpr uint32_t bytes = A32CountedShift::instruction_count * 4;

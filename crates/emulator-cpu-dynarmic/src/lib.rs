@@ -9792,6 +9792,36 @@ mod tests {
         assert_eq!((cpu.reg(0), cpu.reg(15)), (8, 0x1020));
     }
 
+    /// Every memory access adds a slow path after the block, which an AArch64
+    /// host reaches with a test-and-branch of 32 KiB range.
+    #[test]
+    fn a_long_run_of_memory_accesses_translates() {
+        const RUN: usize = 1024;
+        for (word, width) in [
+            (0xe480_1004u32, 4u32), // str r1, [r0], #4
+            (0xe0c0_10b2, 2),       // strh r1, [r0], #2
+            (0xe490_1004, 4),       // ldr r1, [r0], #4
+            (0xe0c0_20f8, 8),       // strd r2, r3, [r0], #8
+        ] {
+            let cpu = Core::new(Model::CortexA7).unwrap();
+            cpu.map_zeroed(0x1000, 0x1000, 7).unwrap();
+            cpu.map_zeroed(0x1_0000, 0x1_0000, 7).unwrap();
+            let code = [word.to_le_bytes(); RUN].concat();
+            cpu.write_memory(0x1000, &code).unwrap();
+            cpu.write_register(arm::CORE[0], &0x1_0000u32.to_le_bytes())
+                .unwrap();
+            cpu.set_loop_window(true).unwrap();
+            cpu.run(Run {
+                begin: 0x1000,
+                until: None,
+                watchdog_us: 0,
+                instructions: Some(RUN),
+            })
+            .unwrap();
+            assert_eq!(cpu.reg(0), 0x1_0000 + RUN as u32 * width, "{word:#x}");
+        }
+    }
+
     #[test]
     fn a_word_fill_outside_watched_entries_clears_live_reservations() {
         let mut entries = Entries {
