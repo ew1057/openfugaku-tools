@@ -203,6 +203,7 @@ impl CatalogStartup {
 pub struct Startup {
     pub update: crate::FirmwareFile,
     /// Optional XP4 boot ROM for booting a flash-loader SD card (`ffinit.bin` / `ffboot.bin`) from ROM reset.
+    /// Unused when the card holds no `ffinit.bin`.
     pub boot_rom: Option<crate::FirmwareFile>,
     /// A caller's startup plan in place of the firmware's catalog application
     /// startup.
@@ -1018,7 +1019,19 @@ pub fn open(resolved: &ResolvedConfiguration, startup: Startup) -> Result<Starte
         .power_supply
         .as_ref()
         .filter(|_| !body.body.durable_media.is_empty());
-    let rom_boot = match startup.boot_rom {
+    // The ROM runs a card's own first stage. On a card without one it finds
+    // nothing to run, so the start is the firmware's application entry.
+    let first_stage = files.keys().any(|name| {
+        name.trim_start_matches('/')
+            .eq_ignore_ascii_case("ffinit.bin")
+    }) || startup
+        .card_medium
+        .as_ref()
+        .or(card_image.as_ref().map(|image| &image.original))
+        .is_some_and(|medium| {
+            fujimod_emulator_session::card::holds_root_file(medium, "ffinit.bin")
+        });
+    let rom_boot = match startup.boot_rom.filter(|_| first_stage) {
         Some(file) => {
             if body.soc.id != "xp4" {
                 return Err(format!(
@@ -1092,6 +1105,11 @@ pub fn open(resolved: &ResolvedConfiguration, startup: Startup) -> Result<Starte
                     None => (files, Vec::new()),
                 }
             };
+            // A restart of a ROM start runs the ROM again, not the application.
+            let restart_images = match &rom_boot {
+                Some((rom_base, rom, _)) => vec![(*rom_base, rom.clone())].into(),
+                None => images.clone(),
+            };
             let inputs = Xp4Inputs {
                 profile_registers,
                 registers,
@@ -1116,7 +1134,7 @@ pub fn open(resolved: &ResolvedConfiguration, startup: Startup) -> Result<Starte
                     Box::new(Xp4Restart {
                         resolved: resolved.clone(),
                         inputs,
-                        images: images.clone(),
+                        images: restart_images,
                     }),
                 )?;
                 session.configure_power_cycle(cycle)?;
@@ -1429,7 +1447,12 @@ impl ColdBoot for Xp4Restart {
             &self.inputs,
             Some((tick, counts, &retained)),
         )?;
-        let images = loader_retained_words(&session, &self.resolved, &self.images)?;
+        // After a ROM start the card's own loader reads the retained registers.
+        let images = if self.inputs.rom_start.is_some() {
+            self.images.to_vec()
+        } else {
+            loader_retained_words(&session, &self.resolved, &self.images)?
+        };
         initialize_application(&mut session, &self.resolved, &images, self.inputs.mode)?;
         let name = &self
             .resolved
@@ -1702,7 +1725,7 @@ fn xp4_session(
             retained,
         )?;
     }
-    if inputs.flash.is_some() {
+    if inputs.rom_start.is_none() && inputs.flash.is_some() {
         xp4::shared::configure_flash_geometry(&mut session)?;
     }
     Ok((session, xp4_inputs))
@@ -2375,6 +2398,36 @@ mod tests {
         rom[..4].copy_from_slice(&0xeaff_fffeu32.to_le_bytes());
         session.board.write_physical(0xfff0_0000, &rom).unwrap();
         session.board.run_for_instructions(16, 16).unwrap();
+    }
+
+    /// The X100V's record serves a card's first stage the SD card strap, its
+    /// power inputs and the settings header.
+    #[test]
+    fn x100v_rom_start_serves_the_first_stage_its_inputs() {
+        let resolved = ResolvedConfiguration::from_records("x100v-301").unwrap();
+        let catalog = fujimod_catalog::reference::ReferenceCatalog::bundled().unwrap();
+        let facts = catalog.rom_start("x100v-301").unwrap();
+        let registers = vec![Vec::new(); resolved.reference.soc.processors.len()];
+        let mut definition = xp4::catalog::definition(&resolved, registers, &[]).unwrap();
+        apply_xp4_rom_boot(&mut definition, &resolved, facts, Some(&[1, 2, 3, 4])).unwrap();
+        let strap = definition["xpp_register_blocks"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(strap["fixed"], json!([[0, 0]]));
+        let power = ["power_spi", "checksum_power_spi"]
+            .into_iter()
+            .find_map(|kind| definition[kind].get(5))
+            .unwrap();
+        for input in &facts.power_inputs {
+            assert_eq!(power[input.register.to_string()], json!(input.value));
+        }
+        assert_eq!(
+            (&power["48"], &power["49"]),
+            (&json!(0x0201), &json!(0x0403))
+        );
+        serde_json::from_value::<xp4::Definition>(definition).unwrap();
     }
 
     #[test]

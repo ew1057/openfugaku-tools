@@ -51,6 +51,17 @@ pub fn merge_files(medium: Card, files: &[(String, Vec<u8>)]) -> Result<Card, St
     }
 }
 
+/// Whether the medium's root folder holds a file of this name. An unformatted
+/// card holds none.
+pub fn holds_root_file(medium: &Card, name: &str) -> bool {
+    fat::Reader::new(medium)
+        .and_then(|reader| reader.tree())
+        .is_ok_and(|root| {
+            root.iter()
+                .any(|entry| entry.name.eq_ignore_ascii_case(name))
+        })
+}
+
 impl Session {
     pub fn card_state(&self, name: &str) -> Result<CardState, String> {
         let contacts = self.contacts.get(name).ok_or("no SD host with that name")?;
@@ -241,5 +252,32 @@ impl Session {
             .edit_capability::<dyn CardSlot, _>(self.node(name)?, |host| host.replace_card(card))?;
         self.card_contacts(name, present, protected)?;
         Ok(old)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_root_file_is_found_by_name_in_the_root_folder_only() {
+        let options = fat::Options {
+            sectors: 8_388_608,
+            max_dirty_sectors: 131_072,
+            partition_start: 2_048,
+            sectors_per_cluster: 64,
+            label: "TEST".into(),
+            read_only_files: Vec::new(),
+            filesystem: Default::default(),
+        };
+        let blank = Card::new(fujimod_emulator_devices::parts::sd_card::Options {
+            sectors: options.sectors,
+            max_dirty_sectors: options.max_dirty_sectors,
+        })
+        .unwrap();
+        assert!(!holds_root_file(&blank, "ffinit.bin"));
+        let format = |name: &str| fat::format(&options, &[(name.to_owned(), vec![1u8])]).unwrap();
+        assert!(holds_root_file(&format("FFINIT.BIN"), "ffinit.bin"));
+        assert!(!holds_root_file(&format("BACKUP/FFINIT.BIN"), "ffinit.bin"));
     }
 }
